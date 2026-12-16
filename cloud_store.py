@@ -106,7 +106,7 @@ class SupaStore:
         return rows[0]["value"] if rows else None
 
     def kv_put(self, key: str, value) -> None:
-        self._req("cloud_config", "POST", {"id": key, "value": value, "updated_at": "now()"}, "resolution=merge-duplicates,return=minimal")
+        self._req("cloud_config", "POST", {"id": key, "value": value}, "resolution=merge-duplicates,return=minimal")
 
     # ---- queue
     LIGHT = ("key,campaign_id,lead_id,step,ord,to_email,first_subject,delay_days,thread_account,prev_sent_at,prev_mid,first_mid,cleared_at,"
