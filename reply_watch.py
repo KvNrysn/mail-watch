@@ -15,9 +15,11 @@ import os
 import re
 import sys
 import time
+import smtplib
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
+from email.message import EmailMessage
 from email.header import decode_header, make_header
 from email.utils import parseaddr
 
@@ -97,7 +99,25 @@ def judge(msg, own: set[str]) -> tuple[bool, str]:
     return True, ""
 
 
-def push(topic: str, title: str, message: str, priority: int = 4, tags: str = "email") -> bool:
+def send_email(title: str, message: str) -> bool:
+    """The alert as an email to ALERT_TO, sent from one spare mailbox (ALERT_SMTP: {"email","password","host","port"})."""
+    to, raw = os.environ.get("ALERT_TO", "").strip(), os.environ.get("ALERT_SMTP", "")
+    if not to or not raw:
+        return False
+    try:
+        cfg = json.loads(raw)
+        msg = EmailMessage()
+        msg["From"], msg["To"], msg["Subject"] = cfg["email"], to, title[:150]
+        msg.set_content(message)
+        with smtplib.SMTP_SSL(cfg.get("host") or "smtp.gmail.com", int(cfg.get("port") or 465), timeout=30) as s:
+            s.login(cfg["email"], cfg["password"])
+            s.send_message(msg)
+        return True
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def send_ntfy(topic: str, title: str, message: str, priority: int, tags: str) -> bool:
     data = json.dumps({"topic": topic, "title": title[:120], "message": message[:400], "priority": priority, "tags": [tags]}).encode()
     req = urllib.request.Request("https://ntfy.sh/", data=data, headers={"Content-Type": "application/json"})
     try:
@@ -105,6 +125,16 @@ def push(topic: str, title: str, message: str, priority: int = 4, tags: str = "e
             return 200 <= r.status < 300
     except Exception:  # noqa: BLE001
         return False
+
+
+def push(topic: str, title: str, message: str, priority: int = 4, tags: str = "email") -> bool:
+    """True when at least one channel (email, phone app) took it. Only the channels that are set up are tried."""
+    ok = []
+    if os.environ.get("ALERT_TO") and os.environ.get("ALERT_SMTP"):
+        ok.append(send_email(title, message))
+    if topic:
+        ok.append(send_ntfy(topic, title, message, priority, tags))
+    return any(ok)
 
 
 def spam_folder(m) -> str | None:
@@ -261,8 +291,13 @@ def run(accounts: list[dict], topic: str, connect=None, dry: bool = False, secon
 
 def main() -> int:
     raw, topic = os.environ.get("ACCOUNTS_JSON", ""), os.environ.get("NTFY_TOPIC", "").strip()
-    if not raw or not topic:
-        print("missing ACCOUNTS_JSON or NTFY_TOPIC")
+    emailing = bool(os.environ.get("ALERT_TO") and os.environ.get("ALERT_SMTP"))
+    if "--test" in sys.argv:
+        ok = push(topic, "Test alert from mail-watch", "If you can read this, reply alerts reach you.\nSent from GitHub, laptop not needed.")
+        print("test alert sent" if ok else "test alert FAILED")
+        return 0 if ok else 1
+    if not raw or not (topic or emailing):
+        print("missing ACCOUNTS_JSON or an alert channel")
         return 2
     accounts = json.loads(raw)
     dry = "--dry" in sys.argv

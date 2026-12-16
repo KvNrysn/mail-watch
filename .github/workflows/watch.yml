@@ -2,7 +2,12 @@ name: watch
 on:
   schedule:
     - cron: "*/5 * * * *"
-  workflow_dispatch: {}
+  workflow_dispatch:
+    inputs:
+      test:
+        description: "Send one test alert and stop"
+        type: boolean
+        default: false
 
 permissions:
   actions: write
@@ -25,7 +30,9 @@ jobs:
         env:
           ACCOUNTS_JSON: ${{ secrets.ACCOUNTS_JSON }}
           NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
-        run: python reply_watch.py
+          ALERT_TO: ${{ secrets.ALERT_TO }}
+          ALERT_SMTP: ${{ secrets.ALERT_SMTP }}
+        run: python reply_watch.py ${{ inputs.test && '--test' || '' }}
       - name: Keep the schedule alive (GitHub switches off idle public repos after 60 days)
         if: always()
         env:
