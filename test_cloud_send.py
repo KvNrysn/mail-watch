@@ -471,3 +471,46 @@ class Privacy(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class DataSafety(unittest.TestCase):
+    """The database key can reach every lead table. This code must never: every request is checked against two short lists."""
+
+    def store(self):
+        from cloud_store import SupaStore
+        s = SupaStore("http://127.0.0.1:9", "k", timeout=1)
+        s.sent = []
+        return s
+
+    def test_cannot_write_or_delete_any_other_table(self):
+        from cloud_store import StoreError
+        s = self.store()
+        for table in ("leads_3_ai_pass", "leads_4_contacted", "sent_history", "do_not_contact", "lead_channels", "runtime_state", "youtube_api_keys", "cloud_other"):
+            for method in ("POST", "PATCH", "DELETE", "PUT"):
+                with self.assertRaises(StoreError) as cm:
+                    s._req(f"{table}?id=eq.1", method, {"x": 1})
+                self.assertIn("refused", str(cm.exception))
+
+    def test_cannot_read_other_tables(self):
+        from cloud_store import StoreError
+        s = self.store()
+        for table in ("leads_3_ai_pass", "leads_4_contacted", "out_company", "all_channels_seen"):
+            with self.assertRaises(StoreError) as cm:
+                s._req(f"{table}?select=*")
+            self.assertIn("refused", str(cm.exception))
+
+    def test_the_source_names_no_other_table(self):
+        import re as _re, pathlib
+        src = pathlib.Path(__file__).with_name("cloud_store.py").read_text(encoding="utf-8")
+        used = set(_re.findall(r'["\']((?:cloud_|do_not_contact|lead_channels|leads_|sent_history|out_|retry_|all_channels|runtime_state|youtube)[a-z_0-9]*)', src))
+        self.assertTrue(used <= {"cloud_config", "cloud_queue", "cloud_ledger", "cloud_lease", "do_not_contact", "lead_channels"}, used)
+
+    def test_the_sql_only_creates_its_own_things(self):
+        import re as _re, pathlib
+        sql = pathlib.Path(__file__).with_name("cloud_setup.sql").read_text(encoding="utf-8").lower()
+        sql = _re.sub(r"--[^\n]*", "", sql)
+        for stmt in _re.findall(r"\b(?:create table if not exists|alter table|create unique index if not exists|create index if not exists|insert into|drop trigger if exists|create trigger)\s+(?:public\.)?(\w+)", sql):
+            self.assertTrue(stmt.startswith("cloud_"), stmt)
+        self.assertNotIn("drop table", sql)
+        self.assertNotIn("delete from", sql)
+        self.assertNotIn("truncate", sql)

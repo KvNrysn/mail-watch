@@ -19,6 +19,8 @@ import urllib.request
 from email.utils import parsedate_to_datetime
 
 PAGE = 1000
+WRITABLE = ("cloud_config", "cloud_queue", "cloud_ledger", "cloud_lease")      # the only tables this code ever changes
+READABLE = ("do_not_contact", "lead_channels")                                 # the only other tables it ever reads (never changes)
 
 
 class StoreError(Exception):
@@ -51,6 +53,11 @@ class SupaStore:
             raise StoreError("no Supabase address or key")
 
     def _req(self, path: str, method: str = "GET", body=None, prefer: str = ""):
+        table = re.split(r"[?/]", path, 1)[0]
+        if method != "GET" and table not in WRITABLE:
+            raise StoreError("refused: this client may only write its own cloud_* tables")       # the service key can do more; this code never will
+        if method == "GET" and table not in WRITABLE and table not in READABLE:
+            raise StoreError("refused: this client may only read its own tables and the two never-contact lists")
         h = {"apikey": self.key, "Authorization": "Bearer " + self.key}
         if body is not None:
             h["Content-Type"] = "application/json"
