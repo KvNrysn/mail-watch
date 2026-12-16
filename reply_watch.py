@@ -24,6 +24,7 @@ from email.header import decode_header, make_header
 from email.utils import parseaddr
 
 LABEL = "ob-notified"
+READY = "ob-ready"                             # exists once a mailbox has finished its quiet first pass
 LOOK_BACK = "newer_than:3d"
 FETCH_BYTES = 30000
 RUN_SECONDS = int(os.environ.get("RUN_SECONDS", "285"))
@@ -169,12 +170,7 @@ class Box:
         self.m.login(self.email, self.password)
         typ, data = self.m.list()
         names = b" ".join(x for x in data or [] if isinstance(x, bytes))
-        self.first = LABEL.encode() not in names
-        if self.first:
-            try:
-                self.m.create(LABEL)           # exists from now on, even if this mailbox has no recent mail
-            except Exception:  # noqa: BLE001
-                pass
+        self.first = READY.encode() not in names
         self.spam = spam_folder(self.m)
 
     def close(self) -> None:
@@ -239,7 +235,11 @@ def check_box(box: Box, own: set[str], topic: str, idx: int, dry: bool = False, 
             res["alerts"] += 1
         if done and not dry:
             box.label(done)
-    if not dry:
+    if not dry and box.first:
+        try:
+            box.m.create(READY)                # only now: a pass that broke half way is repeated quietly
+        except Exception:  # noqa: BLE001
+            pass
         box.first = False                      # the quiet first pass is over
     return res
 
