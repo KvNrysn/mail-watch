@@ -29,7 +29,7 @@ from email.message import EmailMessage
 from email.utils import formatdate, make_msgid, parseaddr
 
 DAY = 86400.0
-LAPTOP_STALE_MIN = float(os.environ.get("LAPTOP_STALE_MIN", "10"))
+LAPTOP_STALE_MIN = float(os.environ.get("LAPTOP_STALE_MIN") or 10)     # an unset repository variable arrives as ""
 EXPORT_MAX_AGE = 7 * DAY          # a laptop export older than this is not trusted
 STALE_DAYS = 30                   # a follow-up this far overdue is not sent (outreach_app STALE_DAYS)
 SETTLE_S = 1200                   # an unclear send: after this long the Sent folder may say "not there"
