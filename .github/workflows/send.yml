@@ -41,7 +41,7 @@ jobs:
           CLOUD_SEND: ${{ vars.CLOUD_SEND }}
           CLOUD_MAX_PER_DAY: ${{ vars.CLOUD_MAX_PER_DAY }}
           CLOUD_ONLY_LEAD: ${{ vars.CLOUD_ONLY_LEAD }}
-          CLOUD_ACCOUNTS: ${{ vars.CLOUD_ACCOUNTS }}
+          CLOUD_ACCOUNTS: ${{ secrets.CLOUD_ACCOUNTS }}      # a secret, not a variable: variables are printed in this public repo's logs
           LAPTOP_STALE_MIN: ${{ vars.LAPTOP_STALE_MIN }}
         run: python cloud_send.py ${{ inputs.mode == 'test' && '--test' || '' }} ${{ inputs.mode == 'dry' && '--dry' || '' }}
       - name: Start the next round (GitHub's own timer is unreliable on this repo)
