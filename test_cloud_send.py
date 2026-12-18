@@ -162,6 +162,18 @@ class Lease(unittest.TestCase):
         self.assertEqual(st.lease["owner"]["holder"], "cloud")
         self.assertEqual(c.alerts, ["Cloud sender took over"])
 
+    def test_cloud_only_laptop_does_not_keep_the_lease(self):
+        st, clock = world()
+        st.lease["laptop"].update(beat=NIGHT - 5, info={"guard": 1, "cloud_only": True})      # a fresh beat that says: all email is the cloud's
+        c = cloud(st, clock)
+        c.cycle()
+        self.assertEqual(len(FakeSMTP.sent), 1)
+        self.assertEqual(st.lease["owner"]["holder"], "cloud")
+        c2 = cloud(st, clock)
+        st.lease["laptop"].update(beat=NIGHT - 1)
+        c2.cycle()
+        self.assertEqual(st.lease["owner"]["holder"], "cloud")      # still the cloud's after another beat: no hand-back
+
     def test_no_takeover_if_guard_never_seen(self):
         st, clock = world()
         st.lease["laptop"]["info"] = {}

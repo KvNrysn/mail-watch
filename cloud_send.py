@@ -332,7 +332,8 @@ class Cloud:
         info = (laptop or {}).get("info") or {}
         stale_s = LAPTOP_STALE_MIN * 60
         degraded_for = (now - info["degraded_since"]) if info.get("degraded_since") else 0
-        alive = laptop is not None and laptop["age_s"] < stale_s and degraded_for < stale_s
+        # the laptop says "all email is yours" (cloud_only): its heartbeat then proves the guarded app is there, but it never keeps the lease
+        alive = laptop is not None and laptop["age_s"] < stale_s and degraded_for < stale_s and not info.get("cloud_only")
         self.owner_epoch = owner["epoch"]
         if alive:
             if owner["holder"] == "cloud" and not self.dry:
