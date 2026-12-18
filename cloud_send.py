@@ -711,7 +711,8 @@ def main(argv: list[str]) -> int:
             print("TEST_TO is not set")
             return 2
         domains = tuple("@" + d.strip().lower().lstrip("@") for d in env.get("SENDER_DOMAINS", "").split(",") if d.strip())
-        store = synthetic_test(secrets, test_to, env.get("TEST_ACCOUNT", ""), domains)
+        test_box = env.get("TEST_ACCOUNT", "").strip() or (env.get("CLOUD_ACCOUNTS", "") or "").split(",")[0].strip()      # the one mailbox that may send
+        store = synthetic_test(secrets, test_to, test_box, domains)
         cloud = Cloud(store, secrets, test_to=test_to, alert=lambda *a: None)
         for _ in range(3):
             cloud.cycle()
