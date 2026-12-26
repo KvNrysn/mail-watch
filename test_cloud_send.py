@@ -467,6 +467,67 @@ class Domains(unittest.TestCase):
         self.assertEqual(FakeSMTP.sent, [])
 
 
+class FewQuestions(unittest.TestCase):
+    """26 Dec 2026: the database is asked only when something may really go."""
+
+    def counted(self, st):
+        asked = []
+        for name in ("kv_get", "queue_all", "ledger_since", "lease_get", "lease_beat"):
+            def wrap(real=getattr(st, name), name=name):
+                def f(*a, **k):
+                    asked.append(name)
+                    return real(*a, **k)
+                return f
+            setattr(st, name, wrap())
+        return asked
+
+    def test_waiting_between_sends_asks_nothing(self):
+        st, clock = world(leads=3, steps=1)
+        c = cloud(st, clock); c.cycle()
+        self.assertEqual(c.res["sent"], 1)
+        nxt = st.kv_get("pace:c1")["next_send_at"]
+        asked = self.counted(st)
+        c.cycle()                                                         # learns when the next turn is
+        self.assertNotIn("queue_all", asked)
+        asked.clear()
+        while clock.t + 10 < nxt:
+            clock.t += 10
+            c.cycle()
+        self.assertLessEqual(asked.count("kv_get"), 2)
+        clock.t = nxt + 1
+        c.cycle()
+        self.assertEqual(c.res["sent"], 2)                                 # and it goes at its turn, not later
+
+    def test_the_queue_is_read_only_when_it_changed_and_a_send_is_possible(self):
+        st, clock = world(leads=3, steps=1)
+        cfg = st.kv_get("main"); cfg["queue_rev"] = "r1"; st.kv_put("main", cfg)
+        asked = self.counted(st)
+        c = cloud(st, clock); c.cycle()
+        self.assertEqual(asked.count("queue_all"), 1)
+        cfg["exported_at"] = clock.t; st.kv_put("main", cfg)                # a new export time, the same queue
+        clock.t += 200; c.cycle()
+        self.assertEqual((asked.count("queue_all"), c.res["sent"]), (1, 2))
+        cfg["queue_rev"] = "r2"; st.kv_put("main", cfg)
+        clock.t += 200; c.cycle()
+        self.assertEqual((asked.count("queue_all"), c.res["sent"]), (2, 3))
+
+    def test_at_the_daily_limit_the_queue_is_never_read(self):
+        st, clock = world(leads=3, steps=1, campaigns=[campaign(daily_cap=0)])
+        asked = self.counted(st)
+        c = cloud(st, clock); c.cycle()
+        self.assertNotIn("queue_all", asked)
+
+    def test_an_error_is_tried_again_at_once(self):
+        st, clock = world(leads=1, steps=1)
+        c = cloud(st, clock)
+        st.down = True
+        with self.assertRaises(StoreError):
+            c.cycle()
+        st.down = False
+        clock.t += 10; c.cycle()
+        self.assertEqual(c.res["sent"], 1)
+
+
 class Privacy(unittest.TestCase):
     def test_a_whole_run_prints_no_address_or_text(self):
         st, clock = world(leads=3, steps=2)

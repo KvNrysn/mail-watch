@@ -14,7 +14,7 @@
 Why Supabase: the laptop already talks to it; its unique index gives an atomic "claim" per email; a private repo would only get 2,000 free minutes a month and the window alone needs about 6,500 (5 h x 5 nights x 4.3 weeks).
 
 ## Who sends (two locks, not one)
-1. **Lease.** The laptop's Outbox beats every 30 s. The cloud may send only if that beat is older than 10 minutes, inside a sending window, and the laptop was last seen running the guarded app. The moment the laptop beats again, the cloud stops (checked every 10 s) and hands back. The laptop waits while a fresh cloud beat says the cloud is mid-send.
+1. **Lease.** The laptop's Outbox beats every 2 minutes. The cloud may send only if that beat is older than 10 minutes, inside a sending window, and the laptop was last seen running the guarded app. The moment the laptop beats again, the cloud stops (checked every 10 s) and hands back. The laptop waits while a fresh cloud beat says the cloud is mid-send.
 2. **Ledger (the real safety).** Before any SMTP, either side INSERTs a row for (lead, step, address). The database lets one inserter win. A conflict, or a database that cannot be reached, means nothing is sent. So even if both wake in the same second, one email leaves.
 
 An email that may or may not have left (a timeout after DATA) keeps its claim and is never re-sent on a guess. After 20 minutes the Sent folder decides: found = booked as sent, absent = released.

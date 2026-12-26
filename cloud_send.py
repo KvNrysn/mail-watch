@@ -6,7 +6,7 @@ carry an address). Mailbox logins come from the ACCOUNTS_JSON secret. Leads, the
 
 Who may send is decided by two things, never by one:
   1. the lease  : the cloud sends only while the laptop's heartbeat is older than LAPTOP_STALE_MIN and the laptop was last seen running
-                  the guarded app. The laptop's next heartbeat hands sending back within one cycle (about 10 s).
+                  the guarded app. The laptop's next heartbeat hands sending back within a minute, and always before the next send.
   2. the ledger : before ANY mail leaves, either side INSERTs the row (lead, step, address). The database's unique index lets exactly
                   one inserter win. A side that loses sends nothing. This still holds if both wake at the same second.
 
@@ -33,6 +33,7 @@ LAPTOP_STALE_MIN = float(os.environ.get("LAPTOP_STALE_MIN") or 10)     # an unse
 EXPORT_MAX_AGE = 7 * DAY          # a laptop export older than this is not trusted
 STALE_DAYS = 30                   # a follow-up this far overdue is not sent (outreach_app STALE_DAYS)
 SETTLE_S = 1200                   # an unclear send: after this long the Sent folder may say "not there"
+QUIET_S = 60                      # with nothing to send, the database is asked again after at most this long
 HOLD_RECHECK = 3600               # a lead held back is looked at again after this long
 MAX_HOLDS_PER_CYCLE = 4           # at most this many held leads are examined per campaign per cycle (each costs mailbox lookups)
 OPT_OUT_LINE = "Not for you? Just reply \"remove\" and I won't email again."
@@ -297,6 +298,7 @@ class Cloud:
         self.owner_epoch = 0
         self._queue = self._ledger = self._qstamp = None
         self._ledger_at = 0.0
+        self._quiet_until = 0.0              # nothing can go before this moment: the database is not asked
 
     # ---- helpers
     def now(self) -> float:
@@ -359,8 +361,20 @@ class Cloud:
 
     # ---- one cycle
     def cycle(self) -> dict:
-        cfg = self.store.kv_get("main")
         now = self.now()
+        if now < self._quiet_until and not self.test:
+            return self.res
+        before = tuple(self.res.values())
+        self._wait: list = []
+        self._cycle(now)
+        # Every campaign is waiting for its next turn (or has nothing due): look again then, at the latest in a minute. After a send, a hold or
+        # any trouble the next cycle asks everything again as always.
+        if tuple(self.res.values()) == before:
+            self._quiet_until = min([now + QUIET_S, *self._wait])
+        return self.res
+
+    def _cycle(self, now: float) -> dict:
+        cfg = self.store.kv_get("main")
         if not cfg:
             self.note("no export from the laptop yet")
             return self.res
@@ -378,9 +392,13 @@ class Cloud:
             return self.res
         if not self.lease_step(cfg, now):
             return self.res
-        if self._queue is None or self._qstamp != cfg.get("exported_at"):
-            self._queue, self._qstamp = self.store.queue_all(light=True), cfg.get("exported_at")
-        queue = self._queue
+        ids = sorted(c["id"] for c in camps)
+        stamp = (cfg.get("queue_rev") or cfg.get("exported_at"), ids)
+
+        def queue() -> list:                 # read only when a campaign may really send now, and again only when it changed
+            if self._queue is None or self._qstamp != stamp:
+                self._queue, self._qstamp = self.store.queue_all(light=True, campaigns=ids), stamp
+            return self._queue
         if self._ledger is None or now - self._ledger_at > 300:        # the cloud's own changes are applied in place; others' are re-read every 5 min
             self._ledger = [r for r in self.store.ledger_since(now - 60 * DAY) if bool(r.get("test")) == self.test]
             self._ledger_at = now
@@ -475,7 +493,7 @@ class Cloud:
         return first, "", [m for m in dict.fromkeys([first, *got.values(), *[r.get("prev_mid") for r in lead_rows if r.get("prev_mid")]]) if m]
 
     # ---- one campaign
-    def tick_campaign(self, c: dict, cfg: dict, queue: list, ledger: list, now: float, tz, today: str) -> None:
+    def tick_campaign(self, c: dict, cfg: dict, queue, ledger: list, now: float, tz, today: str) -> None:
         cnt = self.counts(cfg, ledger, now, tz, today)
         if cnt["campaign"].get(c["id"], 0) >= int(c["daily_cap"]):
             self.note("daily limit reached")
@@ -486,9 +504,10 @@ class Cloud:
         pace = self.store.kv_get("pace:" + c["id"]) or {}
         if now < float(pace.get("next_send_at") or 0) and not self.test:
             self.note("waiting between sends")
+            self._wait.append(float(pace["next_send_at"]))
             return
         holds = 0
-        for rows, row in self.candidates(c, cfg, queue, ledger, now):
+        for rows, row in self.candidates(c, cfg, queue(), ledger, now):
             if self.held_until.get(row["key"], 0) > now:
                 continue
             a = self.pick_account(cfg, c, rows, ledger, cnt, today, now)
@@ -700,6 +719,21 @@ def synthetic_test(secrets: dict, to: str, account: str, domains: tuple):
     return s
 
 
+def report_usage(store, now: float | None = None) -> None:
+    """Add this run's database use to today's total, for the laptop's meter. The one place this program touches a table that is not its
+    own: it reads and writes exactly this one key, and it holds three numbers. Never raises."""
+    try:
+        now = time.time() if now is None else now
+        key = f"usage:{datetime.fromtimestamp(now, timezone.utc):%Y-%m-%d}:mail"
+        rows, _ = store._send(f"runtime_state?select=value_json&key=eq.{key}")
+        old = (rows[0].get("value_json") or {}) if rows else {}
+        store._send("runtime_state?on_conflict=key", "POST", [{"key": key, "value_json": {
+            "requests": int(old.get("requests") or 0) + store.usage["requests"] + 1, "bytes": int(old.get("bytes") or 0) + store.usage["bytes"] + 500,
+            "at": now}}], "resolution=merge-duplicates,return=minimal")
+    except Exception as ex:  # noqa: BLE001
+        print("usage not reported:", type(ex).__name__)
+
+
 def main(argv: list[str]) -> int:
     env = os.environ
     secrets = load_secrets()
@@ -747,6 +781,8 @@ def main(argv: list[str]) -> int:
     finally:
         if cloud is not None:
             cloud.close()
+            if not dry:
+                report_usage(cloud.store)
         write_output(chain="no" if dry else "yes", delay=240 if outside else 30)
     return 0
 

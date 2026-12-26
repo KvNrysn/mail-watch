@@ -8,6 +8,7 @@ unique indexes let exactly one inserter win, whoever it is (laptop or cloud, eve
 """
 from __future__ import annotations
 
+import gzip
 import json
 import os
 import re
@@ -44,10 +45,12 @@ def _iso_to_epoch(s: str) -> float:
 class SupaStore:
     """Supabase over plain REST. Standard library only."""
 
-    def __init__(self, url: str | None = None, key: str | None = None, timeout: float = 30):
+    def __init__(self, url: str | None = None, key: str | None = None, timeout: float = 30, meter=None):
         self.url = (url or os.environ.get("SUPABASE_URL", "")).strip().rstrip("/")
         self.key = (key or os.environ.get("SUPABASE_SERVICE_ROLE_KEY", "")).strip()
         self.timeout = timeout
+        self.meter = meter                    # called with the bytes of every answer (the laptop counts them in its own file)
+        self.usage = {"requests": 0, "bytes": 0}
         self.skew = 0.0                       # server clock minus ours, learnt from every answer's Date header
         if not (self.url and self.key):
             raise StoreError("no Supabase address or key")
@@ -58,7 +61,18 @@ class SupaStore:
             raise StoreError("refused: this client may only write its own cloud_* tables")       # the service key can do more; this code never will
         if method == "GET" and table not in WRITABLE and table not in READABLE:
             raise StoreError("refused: this client may only read its own tables and the two never-contact lists")
-        h = {"apikey": self.key, "Authorization": "Bearer " + self.key}
+        return self._send(path, method, body, prefer)
+
+    def _count(self, raw: bytes, headers) -> bytes:
+        """Count one answer (the bytes that came over the line, + 500 for its headers) and unpack it."""
+        self.usage["requests"] += 1
+        self.usage["bytes"] += len(raw) + 500
+        if self.meter:
+            self.meter(len(raw))
+        return gzip.decompress(raw) if raw and str((headers or {}).get("Content-Encoding") or "").lower() == "gzip" else raw
+
+    def _send(self, path: str, method: str = "GET", body=None, prefer: str = ""):
+        h = {"apikey": self.key, "Authorization": "Bearer " + self.key, "Accept-Encoding": "gzip"}
         if body is not None:
             h["Content-Type"] = "application/json"
         if prefer:
@@ -69,14 +83,14 @@ class SupaStore:
         for attempt in (1, 2, 3):
             try:
                 with urllib.request.urlopen(req, timeout=self.timeout) as r:
-                    raw = r.read()
+                    raw = self._count(r.read(), r.headers)
                     try:
                         self.skew = parsedate_to_datetime(r.headers["Date"]).timestamp() - time.time()
                     except Exception:  # noqa: BLE001
                         pass
                     return (json.loads(raw) if raw else None), r.status
             except urllib.error.HTTPError as e:
-                text = e.read().decode("utf-8", "replace")
+                text = self._count(e.read(), e.headers).decode("utf-8", "replace")
                 if e.code == 409:
                     return None, 409          # a unique index said no: somebody else already has it
                 if e.code >= 500 and method == "GET" and attempt < 3:
@@ -116,11 +130,13 @@ class SupaStore:
         self._req("cloud_config", "POST", {"id": key, "value": value}, "resolution=merge-duplicates,return=minimal")
 
     # ---- queue
-    LIGHT = ("key,campaign_id,lead_id,step,ord,to_email,first_subject,delay_days,thread_account,prev_sent_at,prev_mid,first_mid,cleared_at,"
-             "lead_key,channel_id,row_hash")
+    LIGHT = ("key,campaign_id,lead_id,step,ord,to_email,first_subject,delay_days,thread_account,prev_sent_at,prev_mid,first_mid,"
+             "lead_key,channel_id")
 
-    def queue_all(self, light: bool = False) -> list:
-        return self._all(f"cloud_queue?select={self.LIGHT if light else '*'}&order=ord.asc,step.asc")
+    def queue_all(self, light: bool = False, campaigns=None) -> list:
+        """light: without the text. campaigns: only these campaigns' rows (None = all)."""
+        only = "" if campaigns is None else "&campaign_id=in.(" + ",".join('"' + q(str(c).replace('"', "")) + '"' for c in campaigns) + ")"
+        return self._all(f"cloud_queue?select={self.LIGHT if light else '*'}{only}&order=ord.asc,step.asc,key.asc")
 
     def queue_body(self, key: str) -> dict:
         rows, _ = self._req(f"cloud_queue?key=eq.{q(key)}&select=body,subject")
@@ -151,16 +167,24 @@ class SupaStore:
         have = {r["key"]: r.get("row_hash", "") for r in self._all("cloud_queue?select=key,row_hash")}
         want = {r["key"]: r for r in rows}
         changed = [r for k, r in want.items() if have.get(k) != r["row_hash"]]
-        gone = [k for k in have if k not in want]
+        out = self.queue_change(changed, [k for k in have if k not in want])
+        return {**out, "kept": len(want) - len(changed)}
+
+    def queue_change(self, changed: list, gone: list) -> dict:
+        """Write these rows, delete these keys; nothing is read."""
         for i in range(0, len(changed), 200):
             self._req("cloud_queue", "POST", changed[i:i + 200], "resolution=merge-duplicates,return=minimal")
         for i in range(0, len(gone), 40):
             keys = ",".join('"' + k.replace('"', "") + '"' for k in gone[i:i + 40])
             enc = urllib.parse.quote(keys, safe=',"')
             self._req(f"cloud_queue?key=in.({enc})", "DELETE", prefer="return=minimal")
-        return {"written": len(changed), "deleted": len(gone), "kept": len(want) - len(changed)}
+        return {"written": len(changed), "deleted": len(gone)}
 
     # ---- ledger
+    def own_claims(self, t: float) -> list:
+        """The laptop's claims since t that nobody settled yet."""
+        return self._all(f"cloud_ledger?select=*&who=eq.laptop&state=eq.claimed&claimed_at=gte.{t}&order=id.asc")
+
     def ledger_since(self, t: float) -> list:
         return self._all(f"cloud_ledger?select=*&claimed_at=gte.{t}&order=id.asc")
 
@@ -242,9 +266,9 @@ class MemoryStore:
         self._check()
         self.cfg[key] = json.loads(json.dumps(value))
 
-    def queue_all(self, light: bool = False):
+    def queue_all(self, light: bool = False, campaigns=None):
         self._check()
-        rows = sorted((dict(r) for r in self.queue.values()), key=lambda r: (r.get("ord", 0), r["step"]))
+        rows = sorted((dict(r) for r in self.queue.values() if campaigns is None or r["campaign_id"] in campaigns), key=lambda r: (r.get("ord", 0), r["step"]))
         if light:
             for r in rows:
                 r.pop("body", None); r.pop("subject", None)
@@ -272,6 +296,17 @@ class MemoryStore:
         gone = [k for k in have if k not in want]
         self.queue = want
         return {"written": len(changed), "deleted": len(gone), "kept": len(want) - len(changed)}
+
+    def queue_change(self, changed, gone):
+        self._check()
+        for r in changed:
+            self.queue[r["key"]] = dict(r)
+        for k in gone:
+            self.queue.pop(k, None)
+        return {"written": len(changed), "deleted": len(gone)}
+
+    def own_claims(self, t):
+        return [r for r in self.ledger_since(t) if r["who"] == "laptop" and r["state"] == "claimed"]
 
     def ledger_since(self, t):
         self._check()
