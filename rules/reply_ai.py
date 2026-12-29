@@ -67,6 +67,9 @@ def switch_on(exe: str, data: Path) -> None:
     global _exe, _file
     if os.environ.get('REPLY_AI') == '0':
         return
+    real = Path(exe).parent / 'node_modules/@anthropic-ai/claude-code/bin/claude.exe'
+    if str(exe).lower().endswith('.cmd') and real.exists():
+        exe = str(real)
     _exe, _file = (exe, Path(data) / 'reply_ai.json')
     try:
         _cache.update(json.loads(_file.read_text(encoding='utf-8')))
