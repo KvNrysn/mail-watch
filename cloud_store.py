@@ -42,6 +42,11 @@ def _iso_to_epoch(s: str) -> float:
     return (d if d.tzinfo else d.replace(tzinfo=timezone.utc)).timestamp()
 
 
+def _epoch_to_iso(t: float) -> str:
+    from datetime import datetime, timezone
+    return datetime.fromtimestamp(t, timezone.utc).isoformat()
+
+
 class SupaStore:
     """Supabase over plain REST. Standard library only."""
 
@@ -128,6 +133,20 @@ class SupaStore:
 
     def kv_put(self, key: str, value) -> None:
         self._req("cloud_config", "POST", {"id": key, "value": value}, "resolution=merge-duplicates,return=minimal")
+
+    # ---- many rows of one kind: "in:..." is mail the cloud reader saved, "cur:..." is how far it has read
+    def kv_list(self, prefix: str, since: str = "", values: bool = True, limit: int = 1000) -> list:
+        path = f"cloud_config?id=like.{q(prefix)}*&select=id,updated_at{',value' if values else ''}&order=updated_at.asc,id.asc&limit={int(limit)}"
+        rows, _ = self._req(path + (f"&updated_at=gte.{q(since)}" if since else ""))
+        return rows or []
+
+    def kv_many(self, keys: list) -> list:
+        enc = urllib.parse.quote(",".join('"' + k.replace('"', "") + '"' for k in keys), safe=',"')
+        rows, _ = self._req(f"cloud_config?id=in.({enc})&select=id,updated_at,value&order=updated_at.asc,id.asc")
+        return rows or []
+
+    def kv_drop_before(self, prefix: str, iso: str) -> None:
+        self._req(f"cloud_config?id=like.{q(prefix)}*&updated_at=lt.{q(iso)}", "DELETE", prefer="return=minimal")
 
     # ---- queue
     LIGHT = ("key,campaign_id,lead_id,step,ord,to_email,first_subject,delay_days,thread_account,prev_sent_at,prev_mid,first_mid,"
@@ -243,6 +262,7 @@ class MemoryStore:
     def __init__(self, clock=time.time):
         self.clock = clock
         self.cfg: dict = {}
+        self.stamps: dict = {}
         self.queue: dict = {}
         self.ledger: list = []
         self.lease: dict = {"owner": {"id": "owner", "holder": "laptop", "epoch": 0, "info": {}, "beat": self.clock()}}
@@ -265,6 +285,24 @@ class MemoryStore:
     def kv_put(self, key, value):
         self._check()
         self.cfg[key] = json.loads(json.dumps(value))
+        self.stamps.setdefault(key, _epoch_to_iso(self.clock()))      # like the database: the date a row was first written
+
+    def kv_list(self, prefix, since="", values=True, limit=1000):
+        self._check()
+        rows = sorted(({"id": k, "updated_at": self.stamps.get(k, ""), **({"value": self.kv_get(k)} if values else {})}
+                       for k in self.cfg if k.startswith(prefix) and (not since or _iso_to_epoch(self.stamps.get(k, "")) >= _iso_to_epoch(since))),
+                      key=lambda r: (r["updated_at"], r["id"]))
+        return rows[:limit]
+
+    def kv_many(self, keys):
+        return [r for r in self.kv_list("") if r["id"] in set(keys)]
+
+    def kv_drop_before(self, prefix, iso):
+        self._check()
+        for r in self.kv_list(prefix, values=False, limit=10 ** 9):
+            if _iso_to_epoch(r["updated_at"]) < _iso_to_epoch(iso):
+                self.cfg.pop(r["id"], None)
+                self.stamps.pop(r["id"], None)
 
     def queue_all(self, light: bool = False, campaigns=None):
         self._check()

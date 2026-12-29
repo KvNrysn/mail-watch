@@ -1,0 +1,47 @@
+name: read
+on:
+  schedule:
+    - cron: "4-59/5 * * * *"
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "run = normal (needs the variable CLOUD_READ = on) | dry = look at the mailboxes, save nothing"
+        type: choice
+        options: [run, dry]
+        default: run
+
+permissions:
+  actions: write
+  contents: read
+
+concurrency:
+  group: read
+  cancel-in-progress: false
+
+jobs:
+  read:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Copy new mail to the private database (about once a minute for 5 minutes)
+        id: go
+        env:
+          ACCOUNTS_JSON: ${{ secrets.ACCOUNTS_JSON }}
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
+          ALERT_TO: ${{ secrets.ALERT_TO }}
+          ALERT_SMTP: ${{ secrets.ALERT_SMTP }}
+          CLOUD_READ: ${{ vars.CLOUD_READ }}
+        run: python cloud_read.py ${{ inputs.mode == 'dry' && '--dry' || '' }}
+      - name: Start the next round (GitHub's own timer is unreliable on this repo)
+        if: always() && steps.go.outputs.chain == 'yes' && vars.CLOUD_READ == 'on'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sleep 20
+          gh workflow run read.yml --repo "${{ github.repository }}" || true
