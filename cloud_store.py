@@ -42,6 +42,22 @@ def _iso_to_epoch(s: str) -> float:
     return (d if d.tzinfo else d.replace(tzinfo=timezone.utc)).timestamp()
 
 
+GOODBYE_AGAIN_S = 80 * 86400       # after this long the same address may get another goodbye (a soft no can be written to again in 3 months)
+
+
+def claim_goodbye(store, row: dict, now: float) -> tuple[bool, dict | None]:
+    """The lock for a goodbye, used by the laptop and the cloud alike. Goodbyes live in the ledger under steps -1, -2, ... so one address
+    gets one goodbye, whoever sends it. (True, the row we now hold) or (False, the row that is in the way)."""
+    for k in range(1, 6):
+        mine = {**row, "step": -k}
+        ok, other = store.claim(mine)
+        if ok:
+            return True, mine
+        if not other or other.get("state") != "sent" or now - float(other.get("sent_at") or now) < GOODBYE_AGAIN_S:
+            return False, other
+    return False, None
+
+
 def _epoch_to_iso(t: float) -> str:
     from datetime import datetime, timezone
     return datetime.fromtimestamp(t, timezone.utc).isoformat()
@@ -204,6 +220,10 @@ class SupaStore:
         """The laptop's claims since t that nobody settled yet."""
         return self._all(f"cloud_ledger?select=*&who=eq.laptop&state=eq.claimed&claimed_at=gte.{t}&order=id.asc")
 
+    def goodbye_claims(self, t: float) -> list:
+        """The cloud's own goodbyes whose fate is still open."""
+        return self._all(f"cloud_ledger?select=*&who=eq.cloud&state=eq.claimed&step=lt.0&claimed_at=gte.{t}&order=id.asc")
+
     def ledger_since(self, t: float) -> list:
         return self._all(f"cloud_ledger?select=*&claimed_at=gte.{t}&order=id.asc")
 
@@ -345,6 +365,9 @@ class MemoryStore:
 
     def own_claims(self, t):
         return [r for r in self.ledger_since(t) if r["who"] == "laptop" and r["state"] == "claimed"]
+
+    def goodbye_claims(self, t):
+        return [r for r in self.ledger_since(t) if r["who"] == "cloud" and r["state"] == "claimed" and r["step"] < 0]
 
     def ledger_since(self, t):
         self._check()

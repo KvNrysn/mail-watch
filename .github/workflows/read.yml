@@ -27,6 +27,9 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - name: Claude, to sort replies (only when the goodbyes are on)
+        if: vars.CLOUD_BYE == 'on' || inputs.mode == 'dry'
+        run: npm install -g @anthropic-ai/claude-code@2.1.326 --loglevel=error
       - name: Copy new mail to the private database (about once a minute for 5 minutes)
         id: go
         env:
@@ -37,6 +40,10 @@ jobs:
           ALERT_TO: ${{ secrets.ALERT_TO }}
           ALERT_SMTP: ${{ secrets.ALERT_SMTP }}
           CLOUD_READ: ${{ vars.CLOUD_READ }}
+          CLOUD_BYE: ${{ vars.CLOUD_BYE }}
+          SENDER_DOMAINS: ${{ secrets.SENDER_DOMAINS }}
+          LAPTOP_STALE_MIN: ${{ vars.LAPTOP_STALE_MIN }}
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
         run: python cloud_read.py ${{ inputs.mode == 'dry' && '--dry' || '' }}
       - name: Start the next round (GitHub's own timer is unreliable on this repo)
         if: always() && steps.go.outputs.chain == 'yes' && vars.CLOUD_READ == 'on'

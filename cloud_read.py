@@ -5,7 +5,8 @@ the log only ever shows counts.
 
 The mailboxes are only LOOKED AT: folders are opened read-only and messages are fetched with PEEK, so nothing is marked read, labelled,
 moved or deleted. How far it has read is kept per folder in the database ("cur:" rows) and only moves on after a message is safely saved.
-Nothing is answered from here: what a reply means, and the goodbye, stay with Outbox. Phone / email alerts are reply_watch.py's job.
+Outbox does the answering. The one exception is the goodbye to a "no" while the laptop is off (cloud_bye.py, switch CLOUD_BYE). Phone /
+email alerts are reply_watch.py's job.
 """
 from __future__ import annotations
 
@@ -112,7 +113,7 @@ def check_box(box: Box, store, own: set, dry: bool = False) -> int:
     return n
 
 
-def run(accounts: list, store, connect=None, dry: bool = False, seconds: int = RUN_SECONDS, every: int = EVERY) -> dict:
+def run(accounts: list, store, connect=None, dry: bool = False, seconds: int = RUN_SECONDS, every: int = EVERY, after=None) -> dict:
     own = {a["email"].strip().lower() for a in accounts} | set((store.kv_get("read:own") or {}).get("own") or [])
     boxes = [Box(a, connect) for a in accounts]
     total = {"saved": 0, "failed": 0}
@@ -139,6 +140,11 @@ def run(accounts: list, store, connect=None, dry: bool = False, seconds: int = R
                 print(f"mailbox {i + 1}: {err}")
             else:
                 failed.discard(i)
+        if after and not dry:
+            try:
+                after()                                       # the goodbyes, when they are switched on (cloud_bye.py)
+            except Exception as e:  # noqa: BLE001
+                print(f"goodbye step: {type(e).__name__}")
         if dry or time.time() + every >= end:
             break
         time.sleep(every)
@@ -184,7 +190,16 @@ def main(argv: list) -> int:
     accounts = json.loads(raw)
     try:
         store = SupaStore()
-        total = run(accounts, store, dry=dry)
+        bye = None
+        if os.environ.get("CLOUD_BYE", "off").strip().lower() == "on":
+            import cloud_bye
+            bye = cloud_bye.make(store, accounts)
+        total = run(accounts, store, dry=dry, after=bye.step if bye else None)
+        if bye:
+            print(f"goodbyes: {bye.res['sent']} sent, {bye.res['failed']} failed, {bye.res['waiting']} waiting")
+        if dry and os.environ.get("CLAUDE_CODE_OAUTH_TOKEN"):
+            import cloud_bye
+            print("Claude: works" if cloud_bye.check_claude() else "Claude: could NOT be asked")
         print(f"{'looked at' if dry else 'read'} {len(accounts)} mailboxes: {total['saved']} saved, {total['failed']} failed")
         first_of_hour = datetime.now(timezone.utc).minute < 5
         if not dry:

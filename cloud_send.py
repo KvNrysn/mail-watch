@@ -400,7 +400,7 @@ class Cloud:
                 self._queue, self._qstamp = self.store.queue_all(light=True, campaigns=ids), stamp
             return self._queue
         if self._ledger is None or now - self._ledger_at > 300:        # the cloud's own changes are applied in place; others' are re-read every 5 min
-            self._ledger = [r for r in self.store.ledger_since(now - 60 * DAY) if bool(r.get("test")) == self.test]
+            self._ledger = [r for r in self.store.ledger_since(now - 60 * DAY) if bool(r.get("test")) == self.test and r["step"] >= 0]   # below 0: goodbyes
             self._ledger_at = now
         ledger = self._ledger
         if not self.test and not self.dry:
