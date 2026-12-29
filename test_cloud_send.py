@@ -415,6 +415,50 @@ class Pacing(unittest.TestCase):
             by[str(m["From"])] = by.get(str(m["From"]), 0) + 1
         self.assertTrue(all(n == 1 for n in by.values()))                 # a cap of 1 per mailbox: never two from one
 
+    def _late(self, lead, camp="c1", days=5, box="a0", **kw):
+        """A lead whose first email went `days` ago: its follow-up (3 days) is due."""
+        return qrow(lead, 1, campaign_id=camp, thread_account=box, prev_sent_at=NIGHT - days * DAY, prev_mid="<p@x>", first_mid="<p@x>", **kw)
+
+    def _followups_world(self, rows, on=True, **cfgkw):
+        st, clock = world(leads=0, campaigns=[campaign(), campaign(id="c2")], followups_first=on, **cfgkw)
+        st.queue_replace(rows)
+        return st, clock
+
+    def _order(self, st, clock, rounds=8, step=80):
+        c = cloud(st, clock)
+        for _ in range(rounds):
+            c.cycle(); clock.t += step
+        return [str(m["To"]).split("@")[0].replace("lead", "") for m in FakeSMTP.sent], c
+
+    def test_followups_go_first_over_all_campaigns(self):
+        rows = [qrow(0, 0), self._late(1, days=4), qrow(2, 0, campaign_id="c2"), self._late(3, days=9), self._late(4, days=6)]
+        st, clock = self._followups_world(rows)
+        got = self._order(st, clock)[0]
+        self.assertEqual((got[:3], sorted(got[3:])), (["3", "4", "1"], ["0", "2"]))     # longest waiting first, then new people
+        st, clock = self._followups_world(rows, on=False)
+        self.assertEqual(self._order(st, clock)[0][:2], ["0", "2"])                     # switched off: the list's order, as before
+
+    def test_nobody_new_while_another_campaigns_followup_waits(self):
+        st, clock = self._followups_world([qrow(0, 0), self._late(1, camp="c2")])
+        got, c = self._order(st, clock, rounds=1)
+        self.assertEqual(got, ["1"])
+        self.assertTrue(any("follow-ups go first" in n for n in c.notes))
+
+    def test_a_full_mailbox_still_holds_new_people_back(self):
+        sent = {"day": "2026-12-15", "campaign": {}, "account": {"a0": 20}}
+        st, clock = self._followups_world([qrow(0, 0), self._late(1)], sent_today=sent)
+        self.assertEqual(self._order(st, clock)[0], [])
+
+    def test_a_dead_mailbox_does_not_stop_new_people(self):
+        for bad in ({"paused": True}, {"state": "error"}):
+            acc = accounts(); acc[0].update(bad)
+            st, clock = self._followups_world([qrow(0, 0), self._late(1)], accounts=acc)
+            self.assertEqual(self._order(st, clock)[0], ["0"])
+
+    def test_a_followup_too_old_or_not_due_does_not_count(self):
+        st, clock = self._followups_world([qrow(0, 0), self._late(1, days=40), self._late(2, days=1)])
+        self.assertEqual(self._order(st, clock)[0], ["0"])
+
     def test_followup_waits_for_its_delay_and_keeps_thread(self):
         st, clock = world(leads=1, steps=2)
         c = cloud(st, clock); c.cycle()

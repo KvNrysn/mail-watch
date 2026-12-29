@@ -445,10 +445,32 @@ class Cloud:
         a2 = {**a, "sent": sent}
         return cnt["account"].get(a["id"], 0) < cap_today(a2, today)
 
+    @staticmethod
+    def thread_account(lead_rows: list, ledger: list):
+        """The mailbox this thread started from: a follow-up may only go from there."""
+        return next((r["account_id"] for r in sorted(ledger, key=lambda r: r["step"], reverse=True)
+                     if r["lead_id"] == lead_rows[0]["lead_id"] and r["state"] == "sent" and r.get("account_id")), None) or lead_rows[0].get("thread_account")
+
+    def followups_waiting(self, cfg: dict, queue: list, ledger: list, now: float, tz) -> int:
+        """How many follow-ups are due over ALL campaigns that may send now (outreach_app.followups_waiting): while there is one, nobody new
+        is emailed. A mailbox at its daily limit still counts. One that is paused, not connected or not ours does not, and neither does a
+        follow-up a check held back a moment ago, or new emails could stop for good."""
+        by_id = {a["id"]: a for a in cfg.get("accounts", [])}
+        n = 0
+        for c in cfg.get("campaigns", []):
+            if c.get("status") != "active" or not in_window(c, at(now, tz)):
+                continue
+            for rows, row in self.candidates(c, cfg, queue, ledger, now):
+                if row["step"] == 0 or self.held_until.get(row["key"], 0) > now:
+                    continue
+                a = by_id.get(self.thread_account(rows, ledger))
+                if a and a.get("role") in (None, "sender") and not a.get("paused") and a.get("state") == "connected" and self.allowed(a["email"]):
+                    n += 1
+        return n
+
     def pick_account(self, cfg: dict, c: dict, lead_rows: list, ledger: list, cnt: dict, today: str, now: float):
         by_id = {a["id"]: a for a in cfg.get("accounts", [])}
-        keep = next((r["account_id"] for r in sorted(ledger, key=lambda r: r["step"], reverse=True)
-                     if r["lead_id"] == lead_rows[0]["lead_id"] and r["state"] == "sent" and r.get("account_id")), None) or lead_rows[0].get("thread_account")
+        keep = self.thread_account(lead_rows, ledger)
         if keep:
             a = by_id.get(keep)
             return a if a and self.account_usable(a, cnt, today, now) else None
@@ -462,7 +484,7 @@ class Cloud:
         open_ = {(r["lead_id"], r["step"]) for r in ledger if r["state"] in ("claimed", "blocked")}
         open_addr = {(r["to_email"], r["step"]) for r in ledger if r["state"] in ("claimed", "blocked")}
         gone = {e.strip().lower() for e in cfg.get("suppressed", [])}
-        leads: dict = {}
+        ready, leads = [], {}
         for r in queue:
             if r["campaign_id"] == c["id"]:
                 leads.setdefault(r["lead_id"], []).append(r)
@@ -475,6 +497,7 @@ class Cloud:
             row = next((r for r in rows if (lid, r["step"]) not in sent and (r["to_email"], r["step"]) not in sent_addr), None)
             if row is None or (lid, row["step"]) in open_ or (row["to_email"], row["step"]) in open_addr:
                 continue
+            due = 0.0
             if row["step"] > 0:
                 prev = sent.get((lid, row["step"] - 1))
                 prev_at = prev["sent_at"] if prev else row.get("prev_sent_at")
@@ -483,6 +506,10 @@ class Cloud:
                 due = float(prev_at) + float(row.get("delay_days") or 0) * DAY
                 if now < due or now - due > STALE_DAYS * DAY:
                     continue
+            ready.append((row["step"] == 0, due, rows, row))
+        if cfg.get("followups_first"):                       # every due follow-up, longest waiting first, then new people in the list's order
+            ready.sort(key=lambda x: x[:2])
+        for _, _, rows, row in ready:
             yield rows, row
 
     def mids_of(self, lead_rows: list, ledger: list) -> tuple[str, str, list]:
@@ -510,6 +537,9 @@ class Cloud:
         for rows, row in self.candidates(c, cfg, queue(), ledger, now):
             if self.held_until.get(row["key"], 0) > now:
                 continue
+            if row["step"] == 0 and cfg.get("followups_first") and self.followups_waiting(cfg, queue(), ledger, now, tz):
+                self.note("follow-ups go first: no new people while one is waiting")
+                return
             a = self.pick_account(cfg, c, rows, ledger, cnt, today, now)
             if not a:
                 self.res["skipped"] += 1

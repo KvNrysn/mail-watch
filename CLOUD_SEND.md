@@ -26,7 +26,7 @@ An email that may or may not have left (a timeout after DATA) keeps its claim an
 - Replies are never lost: they stay in the mailbox, and the laptop reads them by its own cursor when it is back.
 
 ## Rules the cloud follows (copied, and tested against the real app)
-Window 20:00-01:00 weekdays in Outbox's timezone (exported from the laptop), 100/day per campaign and the mailbox limit and ramp (counted by calendar date, exactly like the app), per-send gap of 60 s x 0.75-1.25, a thread keeps its mailbox, follow-up only after its delay and not when more than 30 days overdue, unfinished text is never sent.
+Window 20:00-01:00 weekdays in Outbox's timezone (exported from the laptop), 100/day per campaign and the mailbox limit and ramp (counted by calendar date, exactly like the app), per-send gap of 60 s x 0.75-1.25, a thread keeps its mailbox, follow-ups first (nobody new is emailed while one is due in any campaign; the switch is in Outbox, campaign settings, Sending speed), follow-up only after its delay and not when more than 30 days overdue, unfinished text is never sent.
 **Before every send:** the mailbox is searched (Gmail) for anything from that person, a bounce about them, any reply in the thread, and the spam folder; the never-contact and other-platform lists are asked live. Any doubt or error = no send.
 
 ## Google risk, and how it is kept small
