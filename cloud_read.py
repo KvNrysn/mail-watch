@@ -49,6 +49,8 @@ def saved(box: str, raw: bytes, spam: bool) -> dict:
 
 
 class Box(W.Box):
+    place = None             # how far it has read: asked from the database once per run, not once a minute
+
     def look(self, folder: str) -> tuple[int, int]:
         """(the folder's validity number, the number the next message will get)."""
         typ, data = self.m.status(W.quoted(folder), "(UIDNEXT UIDVALIDITY)")
@@ -91,7 +93,9 @@ def read_folder(box: Box, store, folder: str, place: dict, name: str, own: set) 
 
 def check_box(box: Box, store, own: set, dry: bool = False) -> int:
     key = "cur:" + key_of(box.email)
-    place = store.kv_get(key) or {}
+    if box.place is None:
+        box.place = store.kv_get(key) or {}
+    place = box.place
     before = json.dumps(place, sort_keys=True)
     n = 0
     try:
