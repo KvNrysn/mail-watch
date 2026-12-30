@@ -126,10 +126,11 @@ def footer(c: dict) -> list[str]:
 
 def compose(c: dict, a: dict, body: str) -> str:
     parts = [sign(a, body).strip()]
+    first = (str(a.get("name") or "").split() or [""])[0]
     if (a.get("signature") or "").strip():
         parts.append(a["signature"].strip())
-    elif a.get("name"):
-        parts.append(a["name"])
+    elif first and not re.search(rf"(?mi)^[ \t]*[-–—][ \t]*{re.escape(first)}\b", parts[0]):
+        parts.append(f"- {first}")
     return "\n\n".join(parts + footer(c))
 
 

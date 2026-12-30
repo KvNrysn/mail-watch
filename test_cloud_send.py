@@ -140,7 +140,9 @@ class Rules(unittest.TestCase):
     def test_compose_and_unfinished(self):
         a = accounts(1)[0]
         text = S.compose(campaign(), a, "Hi Sam,\n\nHello.\n\n{{sender_first_name}}")
-        self.assertEqual(text, "Hi Sam,\n\nHello.\n\nKevin\n\nKevin Royson\n\n" + S.OPT_OUT_LINE)
+        self.assertEqual(text, "Hi Sam,\n\nHello.\n\nKevin\n\n- Kevin\n\n" + S.OPT_OUT_LINE)
+        signed = "Hi Sam,\n\nHello.\n\n- Kevin\nhttps://example.com"          # already signed: nothing more goes under it
+        self.assertEqual(S.compose(campaign(), a, signed), signed + "\n\n" + S.OPT_OUT_LINE)
         self.assertTrue(S.unfinished("Hi {{first_name"))
         self.assertFalse(S.unfinished(text))
 
