@@ -63,6 +63,20 @@ def day_of(epoch: float, tz) -> str:
     return at(epoch, tz).strftime("%Y-%m-%d")
 
 
+def send_day(c: dict, epoch: float, tz) -> str:
+    """outreach_app.send_day: the day a send counts under for the campaign's limit. A window past midnight is one night."""
+    d = at(epoch, tz)
+    s, e = c.get("window_start") or "", c.get("window_end") or ""
+    if s > e and d.strftime("%H:%M") <= e:
+        d -= timedelta(days=1)
+    return d.strftime("%Y-%m-%d")
+
+
+def wants_followups(cfg: dict, c: dict) -> bool:
+    """The campaign's own switch; an export from before it existed has only the one for all."""
+    return bool(c.get("followups_first", cfg.get("followups_first")))
+
+
 def in_window(c: dict, now: datetime) -> bool:
     """outreach_app.in_window, same rule: a window that runs past midnight (20:00-01:00) belongs to the day it starts on."""
     s, e, hm = c["window_start"], c["window_end"], now.strftime("%H:%M")
@@ -415,7 +429,10 @@ class Cloud:
         exp = float(cfg.get("exported_at") or 0)
         snap = cfg.get("sent_today") or {}
         same = snap.get("day") == today
-        camp = dict(snap.get("campaign") or {}) if same else {}
+        camps = {c["id"]: c for c in cfg.get("campaigns", [])}
+        night = {i: send_day(c, now, tz) for i, c in camps.items()}
+        exported = snap.get("night") or {i: snap.get("day") for i in camps}
+        camp = {i: n for i, n in (snap.get("campaign") or {}).items() if exported.get(i) == night.get(i)}
         acct = dict(snap.get("account") or {}) if same else {}
         last = {a["id"]: float(a.get("last_sent_at") or 0) for a in cfg.get("accounts", [])}
         cloud_today = 0
@@ -425,14 +442,15 @@ class Cloud:
             if day_of(r["sent_at"], tz) == today and r["who"] == "cloud":
                 cloud_today += 1
             if r["sent_at"] > exp:
+                k = r.get("campaign_id")
+                if k in camps and send_day(camps[k], r["sent_at"], tz) == night[k]:
+                    camp[k] = camp.get(k, 0) + 1
                 if day_of(r["sent_at"], tz) == today:
-                    if r.get("campaign_id"):
-                        camp[r["campaign_id"]] = camp.get(r["campaign_id"], 0) + 1
                     if r.get("account_id"):
                         acct[r["account_id"]] = acct.get(r["account_id"], 0) + 1
                 if r.get("account_id"):
                     last[r["account_id"]] = max(last.get(r["account_id"], 0), r["sent_at"])
-        return {"campaign": camp, "account": acct, "last": last, "cloud_today": cloud_today}
+        return {"campaign": camp, "account": acct, "last": last, "cloud_today": cloud_today, "gap": float(cfg.get("mailbox_gap_min") or 0) * 60}
 
     def account_usable(self, a: dict, cnt: dict, today: str, now: float) -> bool:
         if a.get("role") not in (None, "sender") or a.get("paused") or a.get("state") != "connected":
@@ -440,6 +458,8 @@ class Cloud:
         if not self.allowed(a["email"]):
             return False
         if now < float((self.store.kv_get("acct:" + a["id"]) or {}).get("retry_at") or 0) and not self.test:
+            return False
+        if not self.test and now - cnt["last"].get(a["id"], 0) < cnt.get("gap", 0):     # one mailbox rests between emails, whatever the campaign
             return False
         sent = dict(a.get("sent") or {})
         sent[today] = cnt["account"].get(a["id"], 0)
@@ -452,14 +472,13 @@ class Cloud:
         return next((r["account_id"] for r in sorted(ledger, key=lambda r: r["step"], reverse=True)
                      if r["lead_id"] == lead_rows[0]["lead_id"] and r["state"] == "sent" and r.get("account_id")), None) or lead_rows[0].get("thread_account")
 
-    def followups_waiting(self, cfg: dict, queue: list, ledger: list, now: float, tz) -> int:
-        """How many follow-ups are due over ALL campaigns that may send now (outreach_app.followups_waiting): while there is one, nobody new
-        is emailed. A mailbox at its daily limit still counts. One that is paused, not connected or not ours does not, and neither does a
+    def followups_waiting(self, cfg: dict, queue: list, ledger: list, now: float, tz, only: str = "") -> int:
+        """How many follow-ups are due in the campaign `only` (outreach_app.followups_waiting): while there is one, it emails nobody new. A mailbox at its daily limit still counts. One that is paused, not connected or not ours does not, and neither does a
         follow-up a check held back a moment ago, or new emails could stop for good."""
         by_id = {a["id"]: a for a in cfg.get("accounts", [])}
         n = 0
         for c in cfg.get("campaigns", []):
-            if c.get("status") != "active" or not in_window(c, at(now, tz)):
+            if (only and c["id"] != only) or c.get("status") != "active" or not in_window(c, at(now, tz)):
                 continue
             for rows, row in self.candidates(c, cfg, queue, ledger, now):
                 if row["step"] == 0 or self.held_until.get(row["key"], 0) > now:
@@ -508,7 +527,7 @@ class Cloud:
                 if now < due or now - due > STALE_DAYS * DAY:
                     continue
             ready.append((row["step"] == 0, due, rows, row))
-        if cfg.get("followups_first"):                       # every due follow-up, longest waiting first, then new people in the list's order
+        if wants_followups(cfg, c):                          # every due follow-up, longest waiting first, then new people in the list's order
             ready.sort(key=lambda x: x[:2])
         for _, _, rows, row in ready:
             yield rows, row
@@ -538,11 +557,13 @@ class Cloud:
         for rows, row in self.candidates(c, cfg, queue(), ledger, now):
             if self.held_until.get(row["key"], 0) > now:
                 continue
-            if row["step"] == 0 and cfg.get("followups_first") and self.followups_waiting(cfg, queue(), ledger, now, tz):
+            if row["step"] == 0 and wants_followups(cfg, c) and self.followups_waiting(cfg, queue(), ledger, now, tz, only=c["id"]):
                 self.note("follow-ups go first: no new people while one is waiting")
                 return
             a = self.pick_account(cfg, c, rows, ledger, cnt, today, now)
             if not a:
+                gap = float(cfg.get("mailbox_gap_min") or 0) * 60                # a mailbox that is only resting: look again when it has
+                self._wait.extend(t for t in (v + gap for v in cnt["last"].values()) if t > now)
                 self.res["skipped"] += 1
                 continue
             first, _, mids = self.mids_of(rows, ledger)

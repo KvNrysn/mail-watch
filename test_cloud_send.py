@@ -432,19 +432,32 @@ class Pacing(unittest.TestCase):
             c.cycle(); clock.t += step
         return [str(m["To"]).split("@")[0].replace("lead", "") for m in FakeSMTP.sent], c
 
-    def test_followups_go_first_over_all_campaigns(self):
+    def test_followups_go_first_inside_each_campaign(self):
         rows = [qrow(0, 0), self._late(1, days=4), qrow(2, 0, campaign_id="c2"), self._late(3, days=9), self._late(4, days=6)]
         st, clock = self._followups_world(rows)
         got = self._order(st, clock)[0]
-        self.assertEqual((got[:3], sorted(got[3:])), (["3", "4", "1"], ["0", "2"]))     # longest waiting first, then new people
+        self.assertEqual([x for x in got if x != "2"], ["3", "4", "1", "0"])     # longest waiting first, then new people
+        self.assertLess(got.index("2"), 2)                                       # the other campaign is not held up
         st, clock = self._followups_world(rows, on=False)
         self.assertEqual(self._order(st, clock)[0][:2], ["0", "2"])                     # switched off: the list's order, as before
 
-    def test_nobody_new_while_another_campaigns_followup_waits(self):
+    def test_another_campaigns_followup_holds_nobody_back(self):
         st, clock = self._followups_world([qrow(0, 0), self._late(1, camp="c2")])
-        got, c = self._order(st, clock, rounds=1)
-        self.assertEqual(got, ["1"])
-        self.assertTrue(any("follow-ups go first" in n for n in c.notes))
+        got, _ = self._order(st, clock, rounds=1)
+        self.assertEqual(got, ["0", "1"])
+
+    def test_one_mailbox_rests_between_campaigns(self):
+        acc = accounts()[:1]
+        st, clock = world(leads=0, accounts=acc, mailbox_gap_min=2,
+                          campaigns=[campaign(account_ids=["a0"]), campaign(id="c2", account_ids=["a0"])])
+        st.queue_replace([qrow(0, 0), qrow(1, 0, campaign_id="c2")])
+        c = cloud(st, clock)
+        c.cycle()
+        self.assertEqual(len(FakeSMTP.sent), 1)
+        clock.t += 90; c.cycle()
+        self.assertEqual(len(FakeSMTP.sent), 1)
+        clock.t += 40; c.cycle()
+        self.assertEqual(len(FakeSMTP.sent), 2)
 
     def test_a_full_mailbox_still_holds_new_people_back(self):
         sent = {"day": "2026-12-15", "campaign": {}, "account": {"a0": 20}}
