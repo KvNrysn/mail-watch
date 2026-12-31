@@ -38,6 +38,15 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh api -X PUT "repos/${{ github.repository }}/actions/workflows/watch.yml/enable" --silent || true
+      # 31 Dec 2026: a send round hit its time limit, the send chain broke and GitHub's timer did not fire for 4 hours of the
+      # sending window. This job runs all day, so it starts the sender again whenever none is going.
+      - name: Restart the sending chain if it stopped
+        if: always() && !inputs.test && vars.CLOUD_SEND == 'on'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          going=$(gh run list --repo "${{ github.repository }}" --workflow send.yml --limit 10 --json status -q '[.[]|select(.status!="completed")]|length') || exit 0
+          if [ "$going" = "0" ]; then echo "no send round going: starting one"; gh workflow run send.yml --repo "${{ github.repository }}" || true; fi
       - name: Start the next round (GitHub's own timer is unreliable on new repos)
         if: always() && !inputs.test
         env:
