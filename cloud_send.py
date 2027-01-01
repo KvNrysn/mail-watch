@@ -457,14 +457,17 @@ class Cloud:
             return False
         if not self.allowed(a["email"]):
             return False
-        if now < float((self.store.kv_get("acct:" + a["id"]) or {}).get("retry_at") or 0) and not self.test:
-            return False
         if not self.test and now - cnt["last"].get(a["id"], 0) < cnt.get("gap", 0):     # one mailbox rests between emails, whatever the campaign
             return False
         sent = dict(a.get("sent") or {})
         sent[today] = cnt["account"].get(a["id"], 0)
         a2 = {**a, "sent": sent}
-        return cnt["account"].get(a["id"], 0) < cap_today(a2, today)
+        if cnt["account"].get(a["id"], 0) >= cap_today(a2, today):
+            return False
+        rest = cnt.setdefault("rest", {})                   # asked once per pass: this is called for lead after lead
+        if a["id"] not in rest:
+            rest[a["id"]] = float((self.store.kv_get("acct:" + a["id"]) or {}).get("retry_at") or 0)
+        return self.test or now >= rest[a["id"]]
 
     @staticmethod
     def thread_account(lead_rows: list, ledger: list):
@@ -554,14 +557,23 @@ class Cloud:
             self._wait.append(float(pace["next_send_at"]))
             return
         holds = 0
+        waiting = None           # follow-ups due, counted once a pass (1 Jan 2027: counted per lead, a pass took over 15 minutes and was cut off)
+        no_box_for_new = False   # no mailbox free for one new person = none free for the next one either
         for rows, row in self.candidates(c, cfg, queue(), ledger, now):
             if self.held_until.get(row["key"], 0) > now:
                 continue
-            if row["step"] == 0 and wants_followups(cfg, c) and self.followups_waiting(cfg, queue(), ledger, now, tz, only=c["id"]):
-                self.note("follow-ups go first: no new people while one is waiting")
-                return
+            new = row["step"] == 0 and not self.thread_account(rows, ledger)
+            if new and no_box_for_new:
+                continue
+            if row["step"] == 0 and wants_followups(cfg, c):
+                if waiting is None:
+                    waiting = self.followups_waiting(cfg, queue(), ledger, now, tz, only=c["id"])
+                if waiting:
+                    self.note("follow-ups go first: no new people while one is waiting")
+                    return
             a = self.pick_account(cfg, c, rows, ledger, cnt, today, now)
             if not a:
+                no_box_for_new = no_box_for_new or new
                 gap = float(cfg.get("mailbox_gap_min") or 0) * 60                # a mailbox that is only resting: look again when it has
                 self._wait.extend(t for t in (v + gap for v in cnt["last"].values()) if t > now)
                 self.res["skipped"] += 1

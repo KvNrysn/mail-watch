@@ -576,6 +576,14 @@ class FewQuestions(unittest.TestCase):
         c = cloud(st, clock); c.cycle()
         self.assertNotIn("queue_all", asked)
 
+    def test_resting_mailboxes_do_not_mean_a_question_per_waiting_lead(self):
+        st, clock = world(leads=300, steps=1, mailbox_gap_min=30, accounts=accounts(last_sent_at=NIGHT))
+        asked = self.counted(st)
+        c = cloud(st, clock); c.cycle()
+        self.assertEqual(c.res["sent"], 0)
+        self.assertLessEqual(asked.count("kv_get"), 10)
+        self.assertEqual(c.res["skipped"], 1)
+
     def test_an_error_is_tried_again_at_once(self):
         st, clock = world(leads=1, steps=1)
         c = cloud(st, clock)
